@@ -1,0 +1,101 @@
+name: Build Daily Diary Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-extract uploaded ZIP if present
+        run: |
+          ZIP_FILE=$(ls -t daily_diary_android*.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            unzip -o "$ZIP_FILE" -d .
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies & initialize Capacitor Android
+        run: |
+          npm install
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android version & notification permissions
+        run: |
+          python3 - << 'PY'
+          import re
+          from pathlib import Path
+
+          # Update versionCode & versionName
+          gradle = Path("android/app/build.gradle")
+          txt = gradle.read_text()
+          txt = re.sub(r'versionCode\s+\d+', 'versionCode 1', txt)
+          txt = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.0.0"', txt)
+          gradle.write_text(txt)
+
+          # Ensure Android 13+ notification permissions exist
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          mtxt = manifest.read_text()
+          perms = [
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
+              '<uses-permission android:name="android.permission.VIBRATE" />',
+          ]
+          for perm in perms:
+              if perm not in mtxt:
+                  mtxt = mtxt.replace('<application', f'    {perm}\n    <application', 1)
+          manifest.write_text(mtxt)
+          PY
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Rename APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Daily-Diary-v1.0.0.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Daily-Diary-v1.0.0-APK
+          path: Daily-Diary-v1.0.0.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-${{ github.run_number }}
+          name: Daily Diary v1.0.0 (Build #${{ github.run_number }})
+          body: |
+            ### Daily Diary Android App (v1.0.0)
+            - Authentic ruled diary page with simple light header
+            - Green completed tasks & daily progress bar
+            - Automatic next-day carryover for unfinished tasks
+            - Important task pinning & Android local notification reminders
+            - Daily journal notes + JSON backup & restore
+          files: Daily-Diary-v1.0.0.apk
